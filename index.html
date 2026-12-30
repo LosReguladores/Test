@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="theme-color" content="#000000" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<title>SOLITON RADAR</title>
+<link href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" rel="stylesheet" />
+<script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<style>
+  :root {
+    --bg: #000000;
+    --primary: #4ce8d5;
+    --primary-dim: rgba(76, 232, 213, 0.22);
+    --glow: rgba(76, 232, 213, 0.45);
+    --road-filter: hue-rotate(140deg) saturate(2.8) brightness(0.42) contrast(1.4);
+  }
+  body.red {
+    --primary: #ff2e3b;
+    --primary-dim: rgba(255, 46, 59, 0.22);
+    --glow: rgba(255, 46, 59, 0.5);
+    --road-filter: sepia(1) hue-rotate(-52deg) saturate(5) brightness(0.36) contrast(1.55);
+  }
+  body.alert {
+    --primary: #ff3b30;
+    --primary-dim: rgba(255, 59, 48, 0.32);
+    --glow: rgba(255, 59, 48, 0.8);
+  }
+
+  * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--primary);
+    font-family: "Courier New", Courier, monospace;
+    overflow: hidden;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+
+  #radar-shell {
+    position: relative;
+    width: min(92vw, 76vh, 520px);
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    border: 2px solid var(--primary);
+    box-shadow: 0 0 24px var(--glow), inset 0 0 32px var(--primary-dim);
+    overflow: hidden;
+    background: #000;
+  }
+
+  #map {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    filter: var(--road-filter);
+  }
+  .maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left { display: none !important; }
+
+  #overlay {
+    position: absolute; inset: 0;
+    pointer-events: none;
+  }
+
+  /* Sweep line */
+  #sweep {
+    position: absolute; inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, transparent 0deg, var(--primary-dim) 32deg, var(--primary) 34deg, transparent 35deg);
+    animation: spin 3.2s linear infinite;
+    opacity: 0.55;
+    pointer-events: none;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Grid rings & crosshairs */
+  #grid {
+    position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+    background:
+      radial-gradient(circle, transparent 32%, var(--primary-dim) 32.5%, transparent 33%),
+      radial-gradient(circle, transparent 65%, var(--primary-dim) 65.5%, transparent 66%),
+      linear-gradient(to right, transparent 49.7%, var(--primary-dim) 50%, transparent 50.3%),
+      linear-gradient(to bottom, transparent 49.7%, var(--primary-dim) 50%, transparent 50.3%);
+  }
+
+  /* Center player arrow (always points UP) */
+  #player {
+    position: absolute; left: 50%; top: 50%;
+    width: 0; height: 0;
+    transform: translate(-50%, -55%);
+    border-left: 7px solid transparent;
+    border-right: 7px solid transparent;
+    border-bottom: 16px solid #fff;
+    filter: drop-shadow(0 0 6px var(--primary));
+    pointer-events: none;
+  }
+
+  /* Status HUD */
+  #hud-top {
+    position: fixed; top: env(safe-area-inset-top, 14px); left: 16px; right: 16px;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 13px; letter-spacing: 1.5px; font-weight: bold;
+    text-shadow: 0 0 8px var(--glow);
+    padding-top: 10px;
+  }
+  #status-badge {
+    border: 1px solid var(--primary);
+    padding: 4px 10px;
+    background: rgba(0, 0, 0, 0.75);
+  }
+
+  /* Bottom Controls */
+  #controls {
+    position: fixed; bottom: max(18px, env(safe-area-inset-bottom, 18px));
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+    padding: 0 12px;
+  }
+  button {
+    background: #000;
+    color: var(--primary);
+    border: 1px solid var(--primary);
+    padding: 10px 14px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    cursor: pointer;
+    box-shadow: 0 0 10px var(--primary-dim);
+  }
+  button:active { background: var(--primary); color: #000; }
+</style>
+</head>
+<body>
+
+<div id="hud-top">
+  <span id="status-badge">SOLITON // STANDBY</span>
+  <span id="telemetry">HDG 000° | 0.0 MPH</span>
+</div>
+
+<div id="radar-shell">
+  <div id="map"></div>
+  <div id="grid"></div>
+  <div id="sweep"></div>
+  <div id="player"></div>
+</div>
+
+<div id="controls">
+  <button id="btn-init">INIT RADAR</button>
+  <button id="btn-color">RED / GREEN</button>
+  <button id="btn-alert">ALERT</button>
+  <button id="btn-zoom-in">+</button>
+  <button id="btn-zoom-out">-</button>
+</div>
+
+<script>
+const statusEl = document.getElementById("status-badge");
+const telemEl = document.getElementById("telemetry");
+const map = new maplibregl.Map({
+  container: "map",
+  style: "https://tiles.openfreemap.org/styles/dark",
+  center: [-81.6557, 30.3322], // Default Jacksonville, FL
+  zoom: 16.5,
+  pitch: 0,
+  bearing: 0,
+  interactive: false,
+  attributionControl: false
+});
+
+let currentHeading = 0;
+let currentSpeedMph = 0;
+let active = false;
+let alertMode = false;
+
+function updateHUD() {
+  const hdg = String(Math.round((currentHeading % 360 + 360) % 360)).padStart(3, "0");
+  telemEl.textContent = `HDG ${hdg}° | ${currentSpeedMph.toFixed(1)} MPH`;
+  if (alertMode) {
+    statusEl.textContent = "ALERT // 99.99";
+  } else if (active) {
+    statusEl.textContent = "SOLITON // LIVE";
+  }
+}
+
+document.getElementById("btn-color").addEventListener("click", () => {
+  document.body.classList.toggle("red");
+});
+
+document.getElementById("btn-alert").addEventListener("click", () => {
+  alertMode = !alertMode;
+  document.body.classList.toggle("alert", alertMode);
+  updateHUD();
+});
+
+document.getElementById("btn-zoom-in").addEventListener("click", () => {
+  map.setZoom(Math.min(19, map.getZoom() + 0.7));
+});
+
+document.getElementById("btn-zoom-out").addEventListener("click", () => {
+  map.setZoom(Math.max(13, map.getZoom() - 0.7));
+});
+
+function startOrientation() {
+  const handler = (e) => {
+    let heading = null;
+    if (typeof e.webkitCompassHeading === "number") {
+      heading = e.webkitCompassHeading;
+    } else if (e.alpha !== null) {
+      heading = 360 - e.alpha;
+    }
+    if (heading !== null && !Number.isNaN(heading)) {
+      currentHeading = heading;
+      map.setBearing(heading);
+      updateHUD();
+    }
+  };
+  window.addEventListener("deviceorientationabsolute", handler, true);
+  window.addEventListener("deviceorientation", handler, true);
+}
+
+document.getElementById("btn-init").addEventListener("click", async () => {
+  active = true;
+  statusEl.textContent = "SOLITON // LOCKING";
+
+  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+    try { await DeviceOrientationEvent.requestPermission(); } catch {}
+  }
+  startOrientation();
+
+  if ("geolocation" in navigator) {
+    navigator.geolocation.watchPosition(
+      (pos) => {
+        const { longitude, latitude, speed, heading } = pos.coords;
+        map.jumpTo({ center: [longitude, latitude] });
+        if (typeof speed === "number" && !Number.isNaN(speed)) {
+          currentSpeedMph = speed * 2.23694;
+        }
+        if (typeof heading === "number" && !Number.isNaN(heading) && currentSpeedMph > 2.5) {
+          currentHeading = heading;
+          map.setBearing(heading);
+        }
+        updateHUD();
+      },
+      (err) => { statusEl.textContent = "GPS ERR // " + err.code; },
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+    );
+  }
+});
+</script>
+</body>
+</html>
